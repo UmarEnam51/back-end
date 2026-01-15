@@ -1,0 +1,114 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: takjil_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: takjil_jogja
+      POSTGRES_USER: takjil_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - takjil_network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: takjil_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - takjil_network
+
+  # Laravel Backend
+  backend:
+    build:
+      context: ../backend-laravel
+      dockerfile: Dockerfile
+    container_name: takjil_backend
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: takjil_jogja
+      DB_USERNAME: takjil_user
+      DB_PASSWORD: ${DB_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      APP_URL: ${APP_URL}
+      FRONTEND_URL: ${FRONTEND_URL}
+    volumes:
+      - ../backend-laravel:/var/www/html
+    ports:
+      - "8000:8000"
+    networks:
+      - takjil_network
+    command: >
+      sh -c "php artisan migrate --force &&
+             php artisan db:seed --force &&
+             php artisan serve --host=0.0.0.0 --port=8000"
+
+  # React Frontend
+  frontend:
+    build:
+      context: ../frontend-react
+      dockerfile: Dockerfile
+    container_name: takjil_frontend
+    restart: unless-stopped
+    environment:
+      REACT_APP_API_URL: ${REACT_APP_API_URL}
+      REACT_APP_GOOGLE_CLIENT_ID: ${REACT_APP_GOOGLE_CLIENT_ID}
+    ports:
+      - "3000:80"
+    networks:
+      - takjil_network
+    depends_on:
+      - backend
+
+  # Nginx Reverse Proxy
+  nginx:
+    image: nginx:alpine
+    container_name: takjil_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/sites:/etc/nginx/sites-enabled
+      - ./ssl:/etc/nginx/ssl
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - takjil_network
+
+  # Certbot for SSL
+  certbot:
+    image: certbot/certbot
+    container_name: takjil_certbot
+    volumes:
+      - ./ssl:/etc/letsencrypt
+      - ./nginx/sites:/etc/nginx/sites-enabled
+    depends_on:
+      - nginx
+    command: certonly --webroot --webroot-path=/var/www/html --email ${ADMIN_EMAIL} --agree-tos --no-eff-email --force-renewal -d ${DOMAIN} -d *.${DOMAIN}
+
+volumes:
+  postgres_data:
+
+networks:
+  takjil_network:
+    driver: bridge
